@@ -2521,6 +2521,7 @@ spec:
             SKIP_EDB_CLEANUP: "true"
             SKIP_OPERATOR_VALIDATION: "true"
             IBMPG_NAMESPACE: "{{ .OperatorNs }}"
+            CS_OPERATOR_NAMESPACE: "{{ .OperatorNs }}"
       - apiVersion: v1
         kind: ServiceAccount
         name: common-service-db-pg-migration-sa
@@ -2756,8 +2757,6 @@ spec:
                         ephemeral-storage: 256Mi
                     command:
                       - /usr/local/bin/pg-migrate
-                    args:
-                      - --cs-operator-ns={{ .OperatorNs }}
                     envFrom:
                       - configMapRef:
                           name: cpfs-migration-config
