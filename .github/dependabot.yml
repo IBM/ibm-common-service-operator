@@ -10,3 +10,8 @@ updates:
     schedule:
       interval: daily
     target-branch: "release-sc2"
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: daily
+    target-branch: "release-efix"
