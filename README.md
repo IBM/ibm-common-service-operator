@@ -20,7 +20,7 @@ Red Hat OpenShift Container Platform 4.3 or newer installed on one of the follow
 
 ## Operator versions
  
- - 4.18.2
+ - 4.18.3
 
 
 ## Prerequisites

@@ -2629,6 +2629,8 @@ spec:
   - name: ibm-platformui-operator
     namespace: "{{ .CPFSNs }}"
     channel: v6.4
+    fallbackChannels:
+      - v6.1
     packageName: ibm-zen-operator
     scope: public
     installPlanApproval: {{ .ApprovalMode }}
