@@ -124,7 +124,21 @@ func mergeProfileController(serviceControllerMappingSummary, serviceControllerMa
 	return serviceControllerMappingSummary
 }
 
+// mergeCSCRs merges CS configurations into csSummary, where csSummary is expected to be
+// seeded from the base OperandConfig template. Resources that do not match a base
+// resource are discarded (see mergeResourceArrays).
 func mergeCSCRs(csSummary, csCR, ruleSlice []interface{}, serviceControllerMappingSummary map[string]string, opconNs string) []interface{} {
+	return mergeCSCRsWithOptions(csSummary, csCR, ruleSlice, serviceControllerMappingSummary, opconNs, false)
+}
+
+// aggregateCSCRs accumulates configurations from multiple CommonService CRs into a summary
+// that starts empty (no base template). Resources must be retained here so that the final
+// merge against the base template (mergeServicesWithBase) can decide which ones are allowed.
+func aggregateCSCRs(csSummary, csCR, ruleSlice []interface{}, serviceControllerMappingSummary map[string]string, opconNs string) []interface{} {
+	return mergeCSCRsWithOptions(csSummary, csCR, ruleSlice, serviceControllerMappingSummary, opconNs, true)
+}
+
+func mergeCSCRsWithOptions(csSummary, csCR, ruleSlice []interface{}, serviceControllerMappingSummary map[string]string, opconNs string, allowNewResources bool) []interface{} {
 	for _, operator := range csCR {
 		operatorName := operator.(map[string]interface{})["name"].(string)
 		summaryCR := getItemByName(csSummary, operatorName)
@@ -182,10 +196,13 @@ func mergeCSCRs(csSummary, csCR, ruleSlice []interface{}, serviceControllerMappi
 			}
 
 			// Merge resources: update base with CS overrides, preserve base-only resources
-			mergedResources := mergeResourceArrays(baseResources, csResources, opconNs, serviceController)
+			mergedResources := mergeResourceArraysWithOptions(baseResources, csResources, opconNs, serviceController, allowNewResources)
 
-			// Set the merged resources
-			csSummary = setResByName(csSummary, operator.(map[string]interface{})["name"].(string), mergedResources)
+			// Set the merged resources. In strict mode, do not create a service entry
+			// solely to carry an empty resources list.
+			if allowNewResources || len(mergedResources) > 0 || getItemByName(csSummary, operator.(map[string]interface{})["name"].(string)) != nil {
+				csSummary = setResByName(csSummary, operator.(map[string]interface{})["name"].(string), mergedResources)
+			}
 		}
 	}
 	return csSummary
@@ -210,9 +227,17 @@ func getStringField(m map[string]interface{}, key string) string {
 
 // mergeResourceArrays merges base resources with CS resources, preserving base-only resources
 // and allowing CS resources to override matching base resources.
-// Base resource ordering is preserved: matched base resources are replaced in-place,
-// and new CS-only resources are appended at the end.
+// Base resource ordering is preserved: matched base resources are replaced in-place.
+// CS resources that do not match a base resource by (apiVersion, kind, name, namespace)
+// are discarded: only overrides of pre-defined base template resources are accepted.
 func mergeResourceArrays(baseResources, csResources []interface{}, opconNs string, serviceController string) []interface{} {
+	return mergeResourceArraysWithOptions(baseResources, csResources, opconNs, serviceController, false)
+}
+
+// mergeResourceArraysWithOptions implements mergeResourceArrays. When allowNewResources is true,
+// unmatched CS resources are appended; this is only valid while aggregating CS CRs before the
+// result is merged against the base template.
+func mergeResourceArraysWithOptions(baseResources, csResources []interface{}, opconNs string, serviceController string, allowNewResources bool) []interface{} {
 	// Map from base index → merged result (populated during CS resource iteration)
 	mergedByBaseIndex := make(map[int]interface{})
 	// Track which CS resources matched a base resource
@@ -320,10 +345,20 @@ func mergeResourceArrays(baseResources, csResources []interface{}, opconNs strin
 		}
 	}
 
-	// Third pass: append new CS-only resources (those that didn't match any base resource)
+	// Third pass: CS-only resources (those that didn't match any base resource).
+	// They are appended only when aggregating; otherwise they are logged and discarded so
+	// that CommonService CRs cannot inject arbitrary resources into the shared OperandConfig.
 	for csIdx, csResource := range csResources {
-		if !matchedCSIndices[csIdx] {
+		if matchedCSIndices[csIdx] {
+			continue
+		}
+		if allowNewResources {
 			mergedResources = append(mergedResources, csResource)
+			continue
+		}
+		if csMap, ok := toStringMap(csResource); ok {
+			klog.Warningf("Discarding CS resource %s/%s/%s/%s: no matching resource in the base OperandConfig template",
+				getStringField(csMap, "apiVersion"), getStringField(csMap, "kind"), getStringField(csMap, "name"), getStringField(csMap, "namespace"))
 		}
 	}
 
@@ -714,11 +749,23 @@ func (r *CommonServiceReconciler) mergeServicesWithBase(baseServices, csServices
 		}
 	}
 
-	// Add any CS-only services that weren't in base
+	// Add any CS-only services that weren't in base (e.g. ibm-apicatalog, which is only
+	// configured through spec by size/feature templates). Their "resources" are dropped:
+	// there is no base resource list to override, and a CS CR must not introduce new resources.
 	for _, csService := range csServices {
 		if csMap, ok := csService.(map[string]interface{}); ok {
 			if name, ok := csMap["name"].(string); ok {
 				if !processedCSServices[name] {
+					if csMap["resources"] != nil {
+						klog.Warningf("Discarding resources of service %q: service is not defined in the base OperandConfig template", name)
+						stripped := make(map[string]interface{}, len(csMap))
+						for k, v := range csMap {
+							if k != "resources" {
+								stripped[k] = v
+							}
+						}
+						csService = stripped
+					}
 					result = append(result, csService)
 				}
 			}
@@ -937,7 +984,7 @@ func (r *CommonServiceReconciler) getExtremeizes(ctx context.Context, opconServi
 	klog.Infof("Merging %d CommonService CR configurations into summary", len(tmpConfigsSlice))
 	for i, csConfigs := range tmpConfigsSlice {
 		klog.V(2).Infof("Merging configuration set %d into summary", i)
-		configSummary = mergeCSCRs(configSummary, csConfigs, ruleSlice, serviceControllerMappingSummary, r.CSData.ServicesNs)
+		configSummary = aggregateCSCRs(configSummary, csConfigs, ruleSlice, serviceControllerMappingSummary, r.CSData.ServicesNs)
 	}
 
 	for _, opService := range opconServices {
@@ -1300,7 +1347,7 @@ func (r *CommonServiceReconciler) buildDesiredStateFromAllCRs(ctx context.Contex
 		klog.Errorf("Failed to extract feature configs: %v", err)
 	} else if len(featureConfigs) > 0 {
 		klog.Infof("Applying %d global feature configs as base layer", len(featureConfigs))
-		aggregatedConfigs = mergeCSCRs(aggregatedConfigs, featureConfigs, ruleSlice, serviceControllerMappingSummary, r.CSData.ServicesNs)
+		aggregatedConfigs = aggregateCSCRs(aggregatedConfigs, featureConfigs, ruleSlice, serviceControllerMappingSummary, r.CSData.ServicesNs)
 	}
 
 	// PASS 3: Apply service-specific configurations (override layer)
@@ -1318,7 +1365,7 @@ func (r *CommonServiceReconciler) buildDesiredStateFromAllCRs(ctx context.Contex
 		}
 
 		serviceControllerMappingSummary = mergeProfileController(serviceControllerMappingSummary, serviceControllerMapping)
-		aggregatedConfigs = mergeCSCRs(aggregatedConfigs, csConfigs, ruleSlice, serviceControllerMappingSummary, r.CSData.ServicesNs)
+		aggregatedConfigs = aggregateCSCRs(aggregatedConfigs, csConfigs, ruleSlice, serviceControllerMappingSummary, r.CSData.ServicesNs)
 	}
 
 	return aggregatedConfigs, serviceControllerMappingSummary, nil
