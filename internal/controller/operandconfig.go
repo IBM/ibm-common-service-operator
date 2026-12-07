@@ -145,14 +145,20 @@ func mergeCSCRsWithOptions(csSummary, csCR, ruleSlice []interface{}, serviceCont
 		rules := getItemByName(ruleSlice, operatorName)
 		if summaryCR == nil {
 			summaryCR = map[string]interface{}{
-				"name":      operatorName,
-				"spec":      map[string]interface{}{},
-				"resources": []interface{}{},
+				"name": operatorName,
+				"spec": map[string]interface{}{},
 			}
-		} else if summaryCR.(map[string]interface{})["spec"] == nil {
-			summaryCR.(map[string]interface{})["spec"] = map[string]interface{}{}
-		} else if summaryCR.(map[string]interface{})["resources"] == nil {
-			summaryCR.(map[string]interface{})["resources"] = []interface{}{}
+			if allowNewResources {
+				summaryCR.(map[string]interface{})["resources"] = []interface{}{}
+			}
+		} else {
+			summaryCRMap := summaryCR.(map[string]interface{})
+			if summaryCRMap["spec"] == nil {
+				summaryCRMap["spec"] = map[string]interface{}{}
+			}
+			if allowNewResources && summaryCRMap["resources"] == nil {
+				summaryCRMap["resources"] = []interface{}{}
+			}
 		}
 		serviceController := serviceControllerMappingSummary["profileController"]
 		if controller, ok := serviceControllerMappingSummary[operatorName]; ok {
@@ -198,9 +204,15 @@ func mergeCSCRsWithOptions(csSummary, csCR, ruleSlice []interface{}, serviceCont
 			// Merge resources: update base with CS overrides, preserve base-only resources
 			mergedResources := mergeResourceArraysWithOptions(baseResources, csResources, opconNs, serviceController, allowNewResources)
 
-			// Set the merged resources. In strict mode, do not create a service entry
-			// solely to carry an empty resources list.
-			if allowNewResources || len(mergedResources) > 0 || getItemByName(csSummary, operator.(map[string]interface{})["name"].(string)) != nil {
+			// Set the merged resources. In strict mode, do not create or set a resources
+			// key solely to carry an empty resources list.
+			existingEntry := getItemByName(csSummary, operator.(map[string]interface{})["name"].(string))
+			shouldSetResources := allowNewResources || len(mergedResources) > 0
+			if !allowNewResources && existingEntry != nil {
+				_, hasResources := existingEntry.(map[string]interface{})["resources"]
+				shouldSetResources = shouldSetResources || hasResources
+			}
+			if shouldSetResources {
 				csSummary = setResByName(csSummary, operator.(map[string]interface{})["name"].(string), mergedResources)
 			}
 		}
@@ -756,8 +768,10 @@ func (r *CommonServiceReconciler) mergeServicesWithBase(baseServices, csServices
 		if csMap, ok := csService.(map[string]interface{}); ok {
 			if name, ok := csMap["name"].(string); ok {
 				if !processedCSServices[name] {
-					if csMap["resources"] != nil {
-						klog.Warningf("Discarding resources of service %q: service is not defined in the base OperandConfig template", name)
+					if resources, hasResources := csMap["resources"]; hasResources {
+						if resourceSlice, ok := resources.([]interface{}); ok && len(resourceSlice) > 0 {
+							klog.Warningf("Discarding resources of service %q: service is not defined in the base OperandConfig template", name)
+						}
 						stripped := make(map[string]interface{}, len(csMap))
 						for k, v := range csMap {
 							if k != "resources" {
