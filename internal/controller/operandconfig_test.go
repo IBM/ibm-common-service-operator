@@ -130,9 +130,10 @@ func TestMergeResourceArrays_MergesMatchingResources(t *testing.T) {
 	assert.Equal(t, float64(3), spec["instances"], "CS value should override base value")
 }
 
-// TestMergeResourceArrays_AddsNewCSResources verifies that resources only in CS
-// are added to the result.
-func TestMergeResourceArrays_AddsNewCSResources(t *testing.T) {
+// TestMergeResourceArrays_DropsUnmatchedCSResources verifies that resources only in CS
+// (not present in the base template) are discarded, so CommonService CRs cannot inject
+// arbitrary resources into the shared OperandConfig.
+func TestMergeResourceArrays_DropsUnmatchedCSResources(t *testing.T) {
 	baseResources := []interface{}{
 		map[string]interface{}{
 			"apiVersion": "cert-manager.io/v1",
@@ -151,18 +152,41 @@ func TestMergeResourceArrays_AddsNewCSResources(t *testing.T) {
 
 	merged := mergeResourceArrays(baseResources, csResources, "cs4-data", "default")
 
-	require.Len(t, merged, 2, "Should have both base and new CS resources")
+	require.Len(t, merged, 1, "Unmatched CS resource must be discarded")
+	assert.Equal(t, "base-cert", merged[0].(map[string]interface{})["name"], "Base resource must be preserved")
 
-	names := make([]string, 0, 2)
-	for _, res := range merged {
-		names = append(names, res.(map[string]interface{})["name"].(string))
-	}
-
-	assert.Contains(t, names, "base-cert", "Base resource must be preserved")
-	assert.Contains(t, names, "new-configmap", "New CS resource must be added")
+	// Aggregation mode (no base template yet) must still retain CS resources
+	aggregated := mergeResourceArraysWithOptions(baseResources, csResources, "cs4-data", "default", true)
+	require.Len(t, aggregated, 2, "Aggregation mode keeps CS-only resources for the later base merge")
 }
 
-// TestMergeResourceArrays_EmptyBaseResources verifies behavior when base has no resources.
+// TestMergeResourceArrays_DropsSameKindDifferentNamespace verifies that a CS resource with
+// the same GVK and name as a base resource but a different namespace is not accepted.
+func TestMergeResourceArrays_DropsSameKindDifferentNamespace(t *testing.T) {
+	baseResources := []interface{}{
+		map[string]interface{}{
+			"apiVersion": "cert-manager.io/v1",
+			"kind":       "Certificate",
+			"name":       "base-cert",
+		},
+	}
+	csResources := []interface{}{
+		map[string]interface{}{
+			"apiVersion": "cert-manager.io/v1",
+			"kind":       "Certificate",
+			"name":       "base-cert",
+			"namespace":  "other-ns",
+		},
+	}
+
+	merged := mergeResourceArrays(baseResources, csResources, "cs4-data", "default")
+
+	require.Len(t, merged, 1)
+	assert.Empty(t, merged[0].(map[string]interface{})["namespace"], "Base resource must be unchanged")
+}
+
+// TestMergeResourceArrays_EmptyBaseResources verifies that when the base has no resources,
+// CS resources are discarded (there is nothing in the base template to override).
 func TestMergeResourceArrays_EmptyBaseResources(t *testing.T) {
 	baseResources := []interface{}{}
 
@@ -176,8 +200,7 @@ func TestMergeResourceArrays_EmptyBaseResources(t *testing.T) {
 
 	merged := mergeResourceArrays(baseResources, csResources, "cs4-data", "default")
 
-	require.Len(t, merged, 1, "Should have CS resource")
-	assert.Equal(t, "cs-configmap", merged[0].(map[string]interface{})["name"])
+	assert.Empty(t, merged, "CS resources must be discarded when base has no matching resource")
 }
 
 // TestMergeResourceArrays_EmptyCSResources verifies that all base resources are
@@ -263,7 +286,8 @@ func TestMergeResourceArrays_MatchesByGVKNameNamespace(t *testing.T) {
 }
 
 // TestMergeResourceArrays_HandlesInvalidCSResources verifies that CS resources
-// with missing required fields are skipped with a warning.
+// with missing required fields are skipped with a warning, and that valid but
+// unmatched CS resources are discarded as well.
 func TestMergeResourceArrays_HandlesInvalidCSResources(t *testing.T) {
 	baseResources := []interface{}{
 		map[string]interface{}{
@@ -288,17 +312,9 @@ func TestMergeResourceArrays_HandlesInvalidCSResources(t *testing.T) {
 
 	merged := mergeResourceArrays(baseResources, csResources, "cs4-data", "default")
 
-	// Should have base + 1 valid CS resource (invalid one skipped)
-	require.Len(t, merged, 2, "Should have base resource and one valid CS resource")
-
-	names := make([]string, 0, 2)
-	for _, res := range merged {
-		names = append(names, res.(map[string]interface{})["name"].(string))
-	}
-
-	assert.Contains(t, names, "valid-config")
-	assert.Contains(t, names, "another-valid-config")
-	assert.NotContains(t, names, "invalid-config", "Invalid resource should be skipped")
+	// Only the base resource remains: the invalid one is skipped, the unmatched valid one is discarded
+	require.Len(t, merged, 1, "Only the base resource should remain")
+	assert.Equal(t, "valid-config", merged[0].(map[string]interface{})["name"])
 }
 
 // TestMergeResourceArrays_PostgreSQLCertificatesScenario tests the exact scenario
@@ -896,7 +912,7 @@ func TestMergeServicesWithBase_MergesMatchingServices(t *testing.T) {
 }
 
 // TestMergeServicesWithBase_AddsCSOnlyServices verifies that services
-// only in CS are added to the result.
+// only in CS are added to the result (spec only), with resources discarded.
 func TestMergeServicesWithBase_AddsCSOnlyServices(t *testing.T) {
 	baseServices := []interface{}{
 		map[string]interface{}{
@@ -913,6 +929,13 @@ func TestMergeServicesWithBase_AddsCSOnlyServices(t *testing.T) {
 			"spec": map[string]interface{}{
 				"replicas": float64(2),
 			},
+			"resources": []interface{}{
+				map[string]interface{}{
+					"apiVersion": "v1",
+					"kind":       "ConfigMap",
+					"name":       "injected",
+				},
+			},
 		},
 	}
 
@@ -925,6 +948,8 @@ func TestMergeServicesWithBase_AddsCSOnlyServices(t *testing.T) {
 	newService := getItemByName(merged, "new-custom-service")
 	require.NotNil(t, newService, "New CS service should be added")
 	assert.Equal(t, float64(2), newService.(map[string]interface{})["spec"].(map[string]interface{})["replicas"])
+	assert.Nil(t, newService.(map[string]interface{})["resources"], "Resources of CS-only services must be discarded")
+	assert.NotNil(t, csServices[1].(map[string]interface{})["resources"], "Input must not be mutated")
 }
 
 // TestMergeServicesWithBase_EmptyCSServices verifies that all base services
@@ -1107,8 +1132,8 @@ func TestMergeServiceConfig_MergesSpecWithRules(t *testing.T) {
 	assert.NotNil(t, mongoDB["resources"])
 }
 
-// TestMergeServiceConfig_MergesResources verifies that resource arrays
-// are properly merged.
+// TestMergeServiceConfig_MergesResources verifies that base resources are preserved
+// and CS resources that do not match a base resource are discarded.
 func TestMergeServiceConfig_MergesResources(t *testing.T) {
 	baseService := map[string]interface{}{
 		"name": "test-service",
@@ -1146,8 +1171,8 @@ func TestMergeServiceConfig_MergesResources(t *testing.T) {
 	require.NotNil(t, merged["resources"])
 	resources := merged["resources"].([]interface{})
 
-	// Both resources should be present
-	require.Len(t, resources, 2, "Both base and CS resources should be present")
+	require.Len(t, resources, 1, "Only the base resource should be present")
+	assert.Equal(t, "base-cert", resources[0].(map[string]interface{})["name"])
 }
 
 // TestMergeServiceConfig_CopiesManagementStrategy verifies that
