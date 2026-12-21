@@ -62,14 +62,14 @@ tasks:
           cd "$WORKSPACE/$(load_repo app-repo path)"
           export DOCKER_REGISTRY="$(get_env DOCKER_REGISTRY)"
           export DOCKER_USER="$(get_env DOCKER_USER)"
-          export DOCKER_PASS="$(get_env DOCKER_PASS)"
+          export DOCKER_PASS="$(get_secret DOCKER_PASS)"
           export GIT_COMMIT="$(get_env git-commit)"
           export BUILD_VERSION="${GIT_COMMIT:0:7}"
           export LOCAL_ARCH=amd64
           echo "Installing Go dependencies"
           yum install -y golang
           # Write .netrc so the Docker build secret can authenticate to github.ibm.com
-          GH_TOKEN="$(get_env GITHUB_TOKEN "")"
+          GH_TOKEN="$(get_secret GITHUB_TOKEN "")"
           if [ -n "$GH_TOKEN" ]; then
             printf 'machine github.ibm.com login x-token password %s\n' "$GH_TOKEN" > ~/.netrc
             chmod 600 ~/.netrc
@@ -104,13 +104,13 @@ tasks:
           cd "$WORKSPACE/$(load_repo app-repo path)"
           export DOCKER_REGISTRY="$(get_env DOCKER_REGISTRY)"
           export DOCKER_USER="$(get_env DOCKER_USER)"
-          export DOCKER_PASS="$(get_env DOCKER_PASS)"
+          export DOCKER_PASS="$(get_secret DOCKER_PASS)"
           export GIT_COMMIT="$(get_env git-commit)"
           export BUILD_VERSION="${GIT_COMMIT:0:7}"
           export LOCAL_ARCH=ppc64le
           echo "Installing Go dependencies"
           yum install -y golang
-          GH_TOKEN="$(get_env GITHUB_TOKEN "")"
+          GH_TOKEN="$(get_secret GITHUB_TOKEN "")"
           if [ -n "$GH_TOKEN" ]; then
             printf 'machine github.ibm.com login x-token password %s\n' "$GH_TOKEN" > ~/.netrc
             chmod 600 ~/.netrc
@@ -145,13 +145,13 @@ tasks:
           cd "$WORKSPACE/$(load_repo app-repo path)"
           export DOCKER_REGISTRY="$(get_env DOCKER_REGISTRY)"
           export DOCKER_USER="$(get_env DOCKER_USER)"
-          export DOCKER_PASS="$(get_env DOCKER_PASS)"
+          export DOCKER_PASS="$(get_secret DOCKER_PASS)"
           export GIT_COMMIT="$(get_env git-commit)"
           export BUILD_VERSION="${GIT_COMMIT:0:7}"
           export LOCAL_ARCH=s390x
           echo "Installing Go dependencies"
           yum install -y golang
-          GH_TOKEN="$(get_env GITHUB_TOKEN "")"
+          GH_TOKEN="$(get_secret GITHUB_TOKEN "")"
           if [ -n "$GH_TOKEN" ]; then
             printf 'machine github.ibm.com login x-token password %s\n' "$GH_TOKEN" > ~/.netrc
             chmod 600 ~/.netrc
@@ -193,7 +193,7 @@ tasks:
           cd "$WORKSPACE/$(load_repo app-repo path)"
           export DOCKER_REGISTRY="$(get_env DOCKER_REGISTRY)"
           export DOCKER_USER="$(get_env DOCKER_USER)"
-          export DOCKER_PASS="$(get_env DOCKER_PASS)"
+          export DOCKER_PASS="$(get_secret DOCKER_PASS)"
           export GIT_COMMIT="$(get_env git-commit)"
           export BUILD_VERSION="${GIT_COMMIT:0:7}"
           echo "Installing Go dependencies"
