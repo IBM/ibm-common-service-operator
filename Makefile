@@ -323,6 +323,8 @@ build-operator-image: config-docker cloudpak-theme.jar prepare-buildx ## Build t
 		--build-arg TARGETARCH=$(LOCAL_ARCH) \
 		$$NETRC_SECRET \
 		-t $(LOCAL_ARCH_IMAGE) \
+		--provenance=false \
+		--sbom=false \
 		--load \
 		-f Dockerfile .
 	@$(CONTAINER_TOOL) tag $(LOCAL_ARCH_IMAGE) $(RELEASE_IMAGE_ARCH)
